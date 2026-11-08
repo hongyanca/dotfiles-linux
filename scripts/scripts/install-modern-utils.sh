@@ -9,6 +9,21 @@ GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+# Detect Architecture
+ARCH=$(uname -m)
+case "$ARCH" in
+x86_64 | amd64)
+  SYS_ARCH="x86_64"
+  ;;
+aarch64 | arm64)
+  SYS_ARCH="aarch64"
+  ;;
+*)
+  echo -e "${RED}Error: Unsupported architecture ($ARCH). Only x86_64 and aarch64 are supported.${NC}"
+  exit 1
+  ;;
+esac
+
 LINUX_DISTRO="unknown"
 get_distro() {
   # Declare an associative array for distro mappings
@@ -50,7 +65,7 @@ DISTRO_PACKAGES["debian"]="bat btop gdu"
 # Function to install packages based on distribution
 install_packages() {
   local packages_list_str=("${DISTRO_PACKAGES[$LINUX_DISTRO]}")
-  # Ignore the lsp warnings, this is the corret way to convert a string to an array
+  # Ignore the lsp warnings, this is the correct way to convert a string to an array
   read -ra packages <<<"$packages_list_str"
 
   case "$LINUX_DISTRO" in
@@ -70,7 +85,7 @@ install_packages() {
     sudo ln -s /usr/bin/batcat /usr/local/bin/bat
     ;;
   *)
-    echo "Error: Unsupported Linux distribution."
+    echo -e "${RED}Error: Unsupported Linux distribution.${NC}"
     return 1
     ;;
   esac
@@ -79,50 +94,47 @@ install_packages() {
 }
 
 # Call the install function if distro is defined
-if [[ -n "$LINUX_DISTRO" ]]; then
+if [[ -n "$LINUX_DISTRO" && "$LINUX_DISTRO" != "unknown" ]]; then
   install_packages "$LINUX_DISTRO"
 else
-  echo "Error: Unsupported Linux distribution."
+  echo -e "${RED}Error: Unsupported Linux distribution.${NC}"
   exit 1
 fi
 
 # Function to install the latest release of a GitHub repository
 # Usage: install_latest_release "repo" "cmd_local_ver" "asset_suffix" ["alt_util_name"] ["symlink_name"]
-# Parameters:
-# - repo: The GitHub repository in the format "owner/repo" (e.g., "junegunn/fzf").
-# - cmd_local_ver: The string that fetches the installed version of the utility.
-# - asset_suffix: The suffix of the asset file to download (e.g., "linux_amd64.tar.gz").
-# - alt_util_name (optional): An alternative name for the utility to use during installation.
-# - symlink_name (optional): A name for creating a symbolic link to the installed utility.
-# Example: install_latest_release "junegunn/fzf" "linux_amd64.tar.gz"
-# Example: install_latest_release "BurntSushi/ripgrep" "x86_64-unknown-linux-musl.tar.gz" "rg"
-# Example: install_latest_release "dundee/gdu" "linux_amd64_static.tgz" "gdu_linux_amd64_static" "gdu"
 install_latest_release_from_gh() {
   local repo=$1 cmd_local_ver=$2 asset_suffix=$3 alt_util_name=$4 symlink_name=$5
   local installed_ver latest_ver latest_release asset_filename asset_url decomp_dir
   local util_bin_fn util_name util_path
 
   installed_ver=$(eval "$cmd_local_ver" 2>/dev/null)
-  latest_ver=$(curl -s "https://api.github.com/repos/$repo/releases/latest" | jq -r '.tag_name')
+  latest_release=$(curl -s "https://api.github.com/repos/$repo/releases/latest")
+  latest_ver=$(echo "$latest_release" | jq -r '.tag_name // empty')
+
   # Remove 'v' prefix from latest_ver if it exists
   if [[ $latest_ver == v* ]]; then
     latest_ver=${latest_ver#v}
   fi
+
   # Compare versions
-  if [ "$installed_ver" == "$latest_ver" ]; then
-    echo -e "${GREEN}✔ ${BLUE}$repo is already up to date.${NC}"
-    # api.github.com has a rate limit
-    sleep 3
-    return 1
+  if [[ -n "$installed_ver" && "$installed_ver" == "$latest_ver" ]]; then
+    echo -e "${GREEN}✔ ${BLUE}$repo is already up to date ($installed_ver).${NC}"
+    sleep 2
+    return 0
   else
     echo
-    echo "Installing $repo v$latest_ver..."
+    echo "Installing $repo ${latest_ver:+v$latest_ver}..."
   fi
 
   util_name=$(echo "$repo" | awk -F'/' '{print $2}')
-  latest_release=$(curl -s "https://api.github.com/repos/$repo/releases/latest")
-  asset_filename=$(echo "$latest_release" | jq -r --arg suffix "$asset_suffix" '.assets[] | select(.name | endswith($suffix)) | .name')
-  asset_url=$(echo "$latest_release" | jq -r --arg suffix "$asset_suffix" '.assets[] | select(.name | endswith($suffix)) | .browser_download_url')
+  asset_filename=$(echo "$latest_release" | jq -r --arg suffix "$asset_suffix" '.assets[]? | select(.name | endswith($suffix)) | .name' | head -n 1)
+  asset_url=$(echo "$latest_release" | jq -r --arg suffix "$asset_suffix" '.assets[]? | select(.name | endswith($suffix)) | .browser_download_url' | head -n 1)
+
+  if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
+    echo -e "${RED}Error: Could not find asset matching suffix '$asset_suffix' for $repo (${SYS_ARCH}).${NC}"
+    return 1
+  fi
 
   echo "Downloading $util_name from $asset_url"
   cd /tmp || exit 1
@@ -134,32 +146,40 @@ install_latest_release_from_gh() {
   mkdir -p "$decomp_dir"
 
   if [[ "$asset_filename" == *.zip ]]; then
-    unzip "$asset_filename" -d "$decomp_dir"
+    unzip -q -o "$asset_filename" -d "$decomp_dir"
   else
     tar -xf "$asset_filename" -C "$decomp_dir"
   fi
 
-  # Use the provided alternative utility name if given
   if [ -n "$alt_util_name" ]; then
     util_bin_fn=$alt_util_name
   else
     util_bin_fn=$util_name
   fi
-  # Find the executable file
-  util_path=$(find "$decomp_dir" -type f -name "$util_bin_fn" -executable 2>/dev/null)
-  sudo install "$util_path" /usr/local/bin
 
-  # Extract the last part of the path if util_bin_fn contains /
+  # Find executable binary
+  util_path=$(find "$decomp_dir" -type f -name "$util_bin_fn" -executable 2>/dev/null | head -n 1)
+  if [ -z "$util_path" ]; then
+    # Fallback in case archive stripped executable permissions
+    util_path=$(find "$decomp_dir" -type f -name "$util_bin_fn" 2>/dev/null | head -n 1)
+    [[ -n "$util_path" ]] && chmod +x "$util_path"
+  fi
+
+  if [ -n "$util_path" ]; then
+    sudo install "$util_path" /usr/local/bin
+  else
+    echo -e "${RED}Error: Executable $util_bin_fn not found in archive.${NC}"
+    rm -rf "$asset_filename" "$decomp_dir"
+    return 1
+  fi
+
   util_bin_fn=$(basename "$util_bin_fn")
 
-  # Check if the utility has been installed
   if [ -f "/usr/local/bin/$util_bin_fn" ]; then
-    # Get the file creation time in seconds since epoch
     file_creation_time=$(stat -c %Y "/usr/local/bin/$util_bin_fn")
     current_time=$(date +%s)
     time_diff=$((current_time - file_creation_time))
 
-    # Check if the file was created within the last minute (60 seconds)
     if [ $time_diff -le 60 ]; then
       echo -e "${GREEN}✔ ${BLUE}$util_name${NC} has been installed successfully."
     else
@@ -169,58 +189,82 @@ install_latest_release_from_gh() {
     echo -e "${RED}Failed to install $util_name.${NC}"
   fi
 
-  # Create a symbolic link if the fifth argument is provided
   if [ -n "$symlink_name" ]; then
     sudo ln -sf "/usr/local/bin/$util_bin_fn" "/usr/local/bin/$symlink_name"
     ls -lh "/usr/local/bin/$symlink_name"
   fi
   ls -lh "/usr/local/bin/$util_bin_fn"
-  "/usr/local/bin/$util_bin_fn" --version
+  "/usr/local/bin/$util_bin_fn" --version 2>/dev/null || true
 
   printf "Cleaning up...\n"
   rm -rf "$asset_filename" "$decomp_dir"
   return 0
 }
 
+# --- Architecture-aware installer functions ---
+
 function install_git-delta() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="aarch64-unknown-linux-gnu.tar.gz" || suffix="x86_64-unknown-linux-musl.tar.gz"
   install_latest_release_from_gh "dandavison/delta" \
     "delta --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "x86_64-unknown-linux-musl.tar.gz"
+    "$suffix"
 }
+
 function install_fzf() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="linux_arm64.tar.gz" || suffix="linux_amd64.tar.gz"
   install_latest_release_from_gh "junegunn/fzf" \
     "fzf --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "linux_amd64.tar.gz"
+    "$suffix"
 }
+
 function install_fd() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="aarch64-unknown-linux-gnu.tar.gz" || suffix="x86_64-unknown-linux-gnu.tar.gz"
   install_latest_release_from_gh "sharkdp/fd" \
     "fd --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "x86_64-unknown-linux-gnu.tar.gz"
+    "$suffix"
 }
+
 function install_lazygit() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="linux_arm64.tar.gz" || suffix="linux_x86_64.tar.gz"
   install_latest_release_from_gh "jesseduffield/lazygit" \
     "lazygit --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1" \
-    "linux_x86_64.tar.gz"
+    "$suffix"
 }
+
 function install_lsd() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="aarch64-unknown-linux-gnu.tar.gz" || suffix="x86_64-unknown-linux-gnu.tar.gz"
   install_latest_release_from_gh "lsd-rs/lsd" \
     "lsd --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "x86_64-unknown-linux-gnu.tar.gz"
+    "$suffix"
 }
+
 function install_ripgrep() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="aarch64-unknown-linux-musl.tar.gz" || suffix="x86_64-unknown-linux-musl.tar.gz"
   install_latest_release_from_gh "BurntSushi/ripgrep" \
     "rg --version | head -1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "x86_64-unknown-linux-musl.tar.gz" "rg"
+    "$suffix" "rg"
 }
+
 function install_zoxide() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="aarch64-unknown-linux-musl.tar.gz" || suffix="x86_64-unknown-linux-musl.tar.gz"
   install_latest_release_from_gh "ajeetdsouza/zoxide" \
     "zoxide --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "x86_64-unknown-linux-musl.tar.gz"
+    "$suffix"
 }
+
 function install_fastfetch() {
+  local suffix
+  [[ "$SYS_ARCH" == "aarch64" ]] && suffix="linux-aarch64.tar.gz" || suffix="linux-amd64.tar.gz"
   install_latest_release_from_gh "fastfetch-cli/fastfetch" \
     "fastfetch --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+'" \
-    "linux-amd64.tar.gz"
+    "$suffix"
 }
 
 case "$LINUX_DISTRO" in
@@ -252,17 +296,17 @@ case "$LINUX_DISTRO" in
   install_fastfetch
   ;;
 *)
-  echo "Error: Unsupported Linux distribution."
-  return 1
+  echo -e "${RED}Error: Unsupported Linux distribution.${NC}"
+  exit 1
   ;;
 esac
 
 print_post_install_info() {
   echo
-  echo "If you see error like:"
+  echo "If you see an error like:"
   echo -e "${RED}jq: error (at <stdin>:1): Cannot iterate over null (null)${NC}"
   echo "You have reached the GitHub API rate limit."
-  echo "Please wait for a while and try again."
+  echo "Please wait a while and try again."
   echo
   echo "Examples of shell rc files to integrate these modern utilities:"
   echo -e "${BLUE}https://github.com/hongyanca/dotfiles-linux${NC}"

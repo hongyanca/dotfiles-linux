@@ -50,7 +50,7 @@ install_required_dependencies() {
     wget https://www.rpmfind.net/linux/fedora/linux/releases/44/Everything/x86_64/os/Packages/z/zsh-syntax-highlighting-0.8.0-7.fc44.noarch.rpm
     sudo yum localinstall -y xclip-0.13-150400.9.3.1.x86_64.rpm zsh-syntax-highlighting-0.8.0-7.fc44.noarch.rpm
     # Add Node.js source
-    curl -fsSL https://rpm.nodesource.com/setup_24.x | sudo bash -
+    curl -fsSL https://rpm.nodesource.com/setup_26.x | sudo bash -
     # Install basic packages.
     sudo dnf install -y wget curl zsh fish tar jq unzip bzip2 make git sqlite-devel \
       yum-utils gcc make python3-pip p7zip util-linux-user bat btop gdu gpg \
@@ -75,7 +75,7 @@ install_required_dependencies() {
   elif [[ $LINUX_DISTRO == "debian" ]]; then
     echo "Detected Debian-based distribution. Using apt-get to install packages."
     # Add Node.js source
-    curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+    curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
     sudo apt-get update
     sudo apt-get install -y wget curl zsh fish stow tar jq unzip bzip2 make git xclip \
       gcc make libbz2-dev python3-pip p7zip passwd zsh-syntax-highlighting \
