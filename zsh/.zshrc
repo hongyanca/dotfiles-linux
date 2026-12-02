@@ -93,3 +93,6 @@ fi
 source ~/.p10k/powerlevel10k.zsh-theme
 
 typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
+
+# Use Emacs-style keybindings when typing commands
+bindkey -e
